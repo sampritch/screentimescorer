@@ -18,9 +18,11 @@ import {
   getYesterdayUsage,
   hasUsageSignal,
   isAuthorized,
+  requestPermission,
+  startDailyMonitoring,
   type DayUsage,
 } from '../lib/deviceUsage';
-import { loadDeviceLink } from '../lib/deviceLinkStorage';
+import { loadDeviceLink, saveDeviceLink } from '../lib/deviceLinkStorage';
 import type { RootStackParamList } from '../navigation/types';
 
 type MetricsSource = 'yesterday' | 'today' | 'demo';
@@ -78,6 +80,8 @@ export function HomeScreen() {
   const [yesterdayDump, setYesterdayDump] = useState<DayUsage | null>(null);
   const [todayDump, setTodayDump] = useState<DayUsage | null>(null);
   const [dumpError, setDumpError] = useState<string | null>(null);
+  const [forceBusy, setForceBusy] = useState(false);
+  const [forceStatus, setForceStatus] = useState<string | null>(null);
 
   const refreshUsage = useCallback(async () => {
     const link = await loadDeviceLink();
@@ -155,6 +159,60 @@ export function HomeScreen() {
     void refreshUsage();
   }, [refreshUsage]);
 
+  const onForceRefresh = useCallback(async () => {
+    setForceBusy(true);
+    setForceStatus(null);
+    try {
+      let authorized = false;
+      try {
+        authorized = await isAuthorized();
+      } catch {
+        authorized = false;
+      }
+
+      if (!authorized) {
+        const result = await requestPermission();
+        if (result.status !== 'approved') {
+          setForceStatus(
+            `Error: ${result.message ?? `FamilyControls status: ${result.status}`}`
+          );
+          await refreshUsage();
+          return;
+        }
+        await saveDeviceLink({
+          linked: true,
+          platform: 'ios',
+          linkedAt: new Date().toISOString(),
+          lastStatus: result.status,
+        });
+      }
+
+      const started = await startDailyMonitoring();
+      if (!started) {
+        setForceStatus(
+          'Error: could not start DeviceActivity monitoring (native module missing or not iOS).'
+        );
+        await refreshUsage();
+        return;
+      }
+
+      await refreshUsage();
+      setForceStatus(
+        'Monitoring started — re-read getYesterdayUsage / getTodayUsage below.'
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setForceStatus(`Error: ${msg}`);
+      try {
+        await refreshUsage();
+      } catch {
+        // keep force error as primary status
+      }
+    } finally {
+      setForceBusy(false);
+    }
+  }, [refreshUsage]);
+
   const breakdown = useMemo(
     () =>
       computeDailyScore({
@@ -196,6 +254,8 @@ export function HomeScreen() {
           ? 'Demo metrics (not live) — waiting on DeviceActivity monitor aggregates. Not yesterday’s score.'
           : 'Demo metrics (not live) until you link this device (Account → Link this device).';
 
+  const forceStatusIsError = forceStatus?.startsWith('Error:') ?? false;
+
   return (
     <ScrollView style={styles.root} contentContainerStyle={styles.content}>
       <Text style={styles.brand}>Screen Time Scorer</Text>
@@ -234,6 +294,31 @@ export function HomeScreen() {
       </View>
 
       <Text style={styles.demoNote}>{dataNote}</Text>
+
+      <View style={styles.forceBlock}>
+        <PrimaryButton
+          label="Force refresh / start monitoring"
+          onPress={() => {
+            void onForceRefresh();
+          }}
+          loading={forceBusy}
+          style={{ marginBottom: 8 }}
+        />
+        {forceStatus ? (
+          <Text
+            style={
+              forceStatusIsError ? styles.forceStatusError : styles.forceStatusOk
+            }
+          >
+            {forceStatus}
+          </Text>
+        ) : (
+          <Text style={styles.forceHint}>
+            Requests Screen Time if needed, starts the DeviceActivity schedule,
+            then re-reads usage for the dump + score.
+          </Text>
+        )}
+      </View>
 
       <View style={styles.debugPanel}>
         <Text style={styles.debugTitle}>Usage debug dump</Text>
@@ -402,6 +487,26 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
     fontSize: 12,
     marginBottom: 16,
+  },
+  forceBlock: {
+    marginBottom: 16,
+  },
+  forceHint: {
+    color: colors.textMuted,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  forceStatusOk: {
+    color: colors.scoreGood,
+    fontSize: 13,
+    fontWeight: '600',
+    lineHeight: 18,
+  },
+  forceStatusError: {
+    color: colors.scoreBad,
+    fontSize: 13,
+    fontWeight: '600',
+    lineHeight: 18,
   },
   debugPanel: {
     backgroundColor: colors.bgElevated,
