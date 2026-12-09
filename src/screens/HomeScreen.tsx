@@ -60,6 +60,13 @@ function metricsFromUsage(usage: DayUsage): DailyMetrics {
   };
 }
 
+function formatDumpField(value: unknown): string {
+  if (value === null) return 'null';
+  if (value === undefined) return 'undefined';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  return String(value);
+}
+
 export function HomeScreen() {
   const { isPaid, planLabel } = useSubscription();
   const navigation =
@@ -68,6 +75,9 @@ export function HomeScreen() {
   const [metricsSource, setMetricsSource] = useState<MetricsSource>('demo');
   const [usageDate, setUsageDate] = useState<string | null>(null);
   const [deviceLinked, setDeviceLinked] = useState(false);
+  const [yesterdayDump, setYesterdayDump] = useState<DayUsage | null>(null);
+  const [todayDump, setTodayDump] = useState<DayUsage | null>(null);
+  const [dumpError, setDumpError] = useState<string | null>(null);
 
   const refreshUsage = useCallback(async () => {
     const link = await loadDeviceLink();
@@ -80,6 +90,27 @@ export function HomeScreen() {
     const linked = link.linked || authorized;
     setDeviceLinked(linked);
 
+    // Always probe both APIs for the debug panel (even when unauthorized).
+    let yesterday: DayUsage | null = null;
+    let today: DayUsage | null = null;
+    let probeError: string | null = null;
+    try {
+      yesterday = await getYesterdayUsage();
+      setYesterdayDump(yesterday);
+    } catch (err) {
+      setYesterdayDump(null);
+      probeError = err instanceof Error ? err.message : String(err);
+    }
+    try {
+      today = await getTodayUsage();
+      setTodayDump(today);
+    } catch (err) {
+      setTodayDump(null);
+      const msg = err instanceof Error ? err.message : String(err);
+      probeError = probeError ? `${probeError}; ${msg}` : msg;
+    }
+    setDumpError(probeError);
+
     if (!authorized) {
       setMetricsSource('demo');
       setUsageDate(null);
@@ -89,16 +120,14 @@ export function HomeScreen() {
 
     try {
       // Prefer yesterday (complete prior calendar day) for the main score.
-      const yesterday = await getYesterdayUsage();
-      if (hasUsageSignal(yesterday)) {
+      if (yesterday && hasUsageSignal(yesterday)) {
         setMetrics(metricsFromUsage(yesterday));
         setMetricsSource('yesterday');
         setUsageDate(yesterday.date);
         return;
       }
 
-      const today = await getTodayUsage();
-      if (hasUsageSignal(today)) {
+      if (today && hasUsageSignal(today)) {
         setMetrics(metricsFromUsage(today));
         setMetricsSource('today');
         setUsageDate(today.date);
@@ -206,6 +235,18 @@ export function HomeScreen() {
 
       <Text style={styles.demoNote}>{dataNote}</Text>
 
+      <View style={styles.debugPanel}>
+        <Text style={styles.debugTitle}>Usage debug dump</Text>
+        <Text style={styles.debugHint}>
+          Raw getYesterdayUsage() / getTodayUsage() — not the scored demo fallback.
+        </Text>
+        {dumpError ? (
+          <Text style={styles.debugError}>Probe error: {dumpError}</Text>
+        ) : null}
+        <UsageDumpBlock label="getYesterdayUsage()" usage={yesterdayDump} />
+        <UsageDumpBlock label="getTodayUsage()" usage={todayDump} />
+      </View>
+
       {!deviceLinked ? (
         <PrimaryButton
           label="Link this device"
@@ -233,6 +274,41 @@ export function HomeScreen() {
         </Text>
       )}
     </ScrollView>
+  );
+}
+
+function UsageDumpBlock({
+  label,
+  usage,
+}: {
+  label: string;
+  usage: DayUsage | null;
+}) {
+  return (
+    <View style={styles.dumpBlock}>
+      <Text style={styles.dumpLabel}>{label}</Text>
+      {usage ? (
+        <>
+          <Text style={styles.dumpRow}>
+            date: {formatDumpField(usage.date)}
+          </Text>
+          <Text style={styles.dumpRow}>
+            screenTimeMinutes: {formatDumpField(usage.screenTimeMinutes)}
+          </Text>
+          <Text style={styles.dumpRow}>
+            pickups: {formatDumpField(usage.pickups)}
+          </Text>
+          <Text style={styles.dumpRow}>
+            source: {formatDumpField(usage.source)}
+          </Text>
+          <Text style={styles.dumpRow}>
+            authorized: {formatDumpField(usage.authorized)}
+          </Text>
+        </>
+      ) : (
+        <Text style={styles.dumpRow}>null (call failed or not yet run)</Text>
+      )}
+    </View>
   );
 }
 
@@ -325,7 +401,49 @@ const styles = StyleSheet.create({
   demoNote: {
     color: colors.textMuted,
     fontSize: 12,
+    marginBottom: 16,
+  },
+  debugPanel: {
+    backgroundColor: colors.bgElevated,
+    borderRadius: 12,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
     marginBottom: 20,
+  },
+  debugTitle: {
+    color: colors.text,
+    fontSize: 13,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+    marginBottom: 4,
+  },
+  debugHint: {
+    color: colors.textMuted,
+    fontSize: 11,
+    lineHeight: 16,
+    marginBottom: 10,
+  },
+  debugError: {
+    color: colors.scoreBad,
+    fontSize: 12,
+    marginBottom: 8,
+  },
+  dumpBlock: {
+    marginBottom: 10,
+  },
+  dumpLabel: {
+    color: colors.accent,
+    fontSize: 12,
+    fontWeight: '700',
+    marginBottom: 4,
+  },
+  dumpRow: {
+    color: colors.text,
+    fontFamily: 'Courier',
+    fontSize: 12,
+    lineHeight: 18,
   },
   tipCard: {
     backgroundColor: colors.surface,
