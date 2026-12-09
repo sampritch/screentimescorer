@@ -25,6 +25,32 @@ import type { RootStackParamList } from '../navigation/types';
 
 type MetricsSource = 'yesterday' | 'today' | 'demo';
 
+const MONTHS_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+/** London-friendly calendar day from YYYY-MM-DD (e.g. "8 Dec 2026"). */
+function formatCalendarDate(dateKey: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey.trim());
+  if (!match) return dateKey;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return dateKey;
+  return `${day} ${MONTHS_SHORT[month - 1]} ${year}`;
+}
+
 /** Live screen + pickups only — omit categories so appsScore stays neutral (50). */
 function metricsFromUsage(usage: DayUsage): DailyMetrics {
   return {
@@ -40,6 +66,7 @@ export function HomeScreen() {
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const [metrics, setMetrics] = useState<DailyMetrics>(DEMO_TODAY_METRICS);
   const [metricsSource, setMetricsSource] = useState<MetricsSource>('demo');
+  const [usageDate, setUsageDate] = useState<string | null>(null);
   const [deviceLinked, setDeviceLinked] = useState(false);
 
   const refreshUsage = useCallback(async () => {
@@ -55,6 +82,7 @@ export function HomeScreen() {
 
     if (!authorized) {
       setMetricsSource('demo');
+      setUsageDate(null);
       setMetrics(DEMO_TODAY_METRICS);
       return;
     }
@@ -65,6 +93,7 @@ export function HomeScreen() {
       if (hasUsageSignal(yesterday)) {
         setMetrics(metricsFromUsage(yesterday));
         setMetricsSource('yesterday');
+        setUsageDate(yesterday.date);
         return;
       }
 
@@ -72,14 +101,17 @@ export function HomeScreen() {
       if (hasUsageSignal(today)) {
         setMetrics(metricsFromUsage(today));
         setMetricsSource('today');
+        setUsageDate(today.date);
         return;
       }
 
       // Authorized but monitor has not written aggregates yet — keep demo with note.
       setMetricsSource('demo');
+      setUsageDate(null);
       setMetrics(DEMO_TODAY_METRICS);
     } catch {
       setMetricsSource('demo');
+      setUsageDate(null);
       setMetrics(DEMO_TODAY_METRICS);
     }
   }, []);
@@ -110,21 +142,30 @@ export function HomeScreen() {
   const scoreColor =
     score <= 35 ? colors.scoreGood : score <= 65 ? colors.scoreOk : colors.scoreBad;
 
+  const formattedDate = usageDate ? formatCalendarDate(usageDate) : null;
+
   const dayCaption =
-    metricsSource === 'yesterday'
-      ? 'Yesterday'
-      : metricsSource === 'today'
-        ? 'Today'
-        : 'Demo';
+    metricsSource === 'yesterday' && formattedDate
+      ? `Yesterday · ${formattedDate}`
+      : metricsSource === 'today' && formattedDate
+        ? `Today · ${formattedDate}`
+        : 'Demo · not live';
+
+  const scoredForLine =
+    metricsSource === 'yesterday' && formattedDate
+      ? `Scored for Yesterday · ${formattedDate}`
+      : metricsSource === 'today' && formattedDate
+        ? `Scored for Today · ${formattedDate}`
+        : 'Demo sample metrics — not yesterday’s device data';
 
   const dataNote =
-    metricsSource === 'yesterday'
-      ? 'Yesterday’s live device aggregates (FamilyControls / DeviceActivity). Apps mix neutral (50) until category minutes ship.'
-      : metricsSource === 'today'
-        ? 'Today’s live device aggregates (partial day). Apps mix neutral (50) until category minutes ship.'
+    metricsSource === 'yesterday' && formattedDate
+      ? `Fetched live aggregates for ${formattedDate}. Apps mix neutral (50) until category minutes ship.`
+      : metricsSource === 'today' && formattedDate
+        ? `Fetched today’s live aggregates (${formattedDate}, partial day). Apps mix neutral (50) until category minutes ship.`
         : deviceLinked
-          ? 'Device linked — waiting on DeviceActivity monitor aggregates. Showing demo metrics for now.'
-          : 'Demo metrics until you link this device (Account → Link this device).';
+          ? 'Demo metrics (not live) — waiting on DeviceActivity monitor aggregates. Not yesterday’s score.'
+          : 'Demo metrics (not live) until you link this device (Account → Link this device).';
 
   return (
     <ScrollView style={styles.root} contentContainerStyle={styles.content}>
@@ -139,6 +180,7 @@ export function HomeScreen() {
         <Text style={styles.scoreLabel}>
           {label} · higher is worse · {dayCaption}
         </Text>
+        <Text style={styles.scoredFor}>{scoredForLine}</Text>
       </View>
 
       <View style={styles.metrics}>
@@ -233,6 +275,12 @@ const styles = StyleSheet.create({
   scoreLabel: {
     color: colors.textMuted,
     marginTop: 4,
+  },
+  scoredFor: {
+    color: colors.textMuted,
+    marginTop: 6,
+    fontSize: 13,
+    fontWeight: '600',
   },
   metrics: {
     flexDirection: 'row',
