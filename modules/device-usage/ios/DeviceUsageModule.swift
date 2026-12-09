@@ -34,8 +34,19 @@ final class ScheduleException: Exception {
  * app extension into the shared App Group defaults. This module starts the
  * daily monitoring schedule and reads those aggregates back into JS.
  *
+ * App Group keys:
+ *   usage.date / usage.screenTimeMinutes / usage.pickups / usage.intervalStartedAt
+ *   yesterday.date / yesterday.screenTimeMinutes / yesterday.pickups
+ *
+ * On calendar-day roll (or when the main app notices `usage.date` is stale),
+ * today's bucket is archived into yesterday.* so `getYesterdayUsage()` survives midnight.
+ *
  * Simulator: FamilyControls authorization is unavailable — expect failures.
  * Real device + approved entitlement required.
+ *
+ * Category minutes: DeviceActivity does not yet expose a reliable per-category
+ * breakdown into this App Group. Scoring should use neutral appsScore (50) until
+ * that lands — see docs/YESTERDAY-USAGE.md.
  */
 public class DeviceUsageModule: Module {
   static let appGroupId = "group.com.sampritchard.screentimescorer"
@@ -83,35 +94,72 @@ public class DeviceUsageModule: Module {
     }
 
     AsyncFunction("getTodayUsage") { () -> [String: Any] in
-      let authorized: Bool
-      #if targetEnvironment(simulator)
-      authorized = false
-      #else
-      authorized = AuthorizationCenter.shared.authorizationStatus == .approved
-      #endif
-
+      let authorized = Self.isApproved()
       let defaults = UserDefaults(suiteName: Self.appGroupId)
+      Self.archiveStaleTodayIfNeeded(defaults: defaults)
+
       let dateKey = Self.todayKey()
-
-      let storedDate = defaults?.string(forKey: "usage.date")
-      let minutes = defaults?.integer(forKey: "usage.screenTimeMinutes") ?? 0
-      let pickupsValue = defaults?.object(forKey: "usage.pickups") as? Int
-
-      let hasToday = storedDate == dateKey
-      let screenTimeMinutes = hasToday ? minutes : 0
-      let pickups: Any = hasToday ? (pickupsValue as Any? ?? NSNull()) : NSNull()
+      let payload = Self.readDayPayload(
+        defaults: defaults,
+        dateKey: dateKey,
+        prefix: "usage",
+        authorized: authorized
+      )
 
       if authorized {
         try? Self.startDailyMonitoring()
       }
 
-      let hasSignal = hasToday && (screenTimeMinutes > 0 || pickupsValue != nil)
+      return payload
+    }
+
+    AsyncFunction("getYesterdayUsage") { () -> [String: Any] in
+      let authorized = Self.isApproved()
+      let defaults = UserDefaults(suiteName: Self.appGroupId)
+      // If the extension has not woken yet after midnight, promote stale today → yesterday.
+      Self.archiveStaleTodayIfNeeded(defaults: defaults)
+
+      let dateKey = Self.yesterdayKey()
+      return Self.readDayPayload(
+        defaults: defaults,
+        dateKey: dateKey,
+        prefix: "yesterday",
+        authorized: authorized
+      )
+    }
+
+    AsyncFunction("getUsageForDay") { (date: String) -> [String: Any] in
+      let authorized = Self.isApproved()
+      let defaults = UserDefaults(suiteName: Self.appGroupId)
+      Self.archiveStaleTodayIfNeeded(defaults: defaults)
+
+      let today = Self.todayKey()
+      let yesterday = Self.yesterdayKey()
+
+      if date == today {
+        return Self.readDayPayload(
+          defaults: defaults,
+          dateKey: today,
+          prefix: "usage",
+          authorized: authorized
+        )
+      }
+      if date == yesterday {
+        return Self.readDayPayload(
+          defaults: defaults,
+          dateKey: yesterday,
+          prefix: "yesterday",
+          authorized: authorized
+        )
+      }
+
+      // Only today + yesterday are persisted in the App Group for now.
       return [
-        "date": dateKey,
-        "screenTimeMinutes": screenTimeMinutes,
-        "pickups": pickups,
+        "date": date,
+        "screenTimeMinutes": 0,
+        "pickups": NSNull(),
         "platform": "ios",
-        "source": hasSignal ? "device" : "pending",
+        "source": "unavailable",
         "authorized": authorized,
         "appGroupId": Self.appGroupId,
       ]
@@ -130,6 +178,14 @@ public class DeviceUsageModule: Module {
     }
   }
 
+  private static func isApproved() -> Bool {
+    #if targetEnvironment(simulator)
+    return false
+    #else
+    return AuthorizationCenter.shared.authorizationStatus == .approved
+    #endif
+  }
+
   private static func statusString(_ status: AuthorizationStatus) -> String {
     switch status {
     case .approved:
@@ -143,13 +199,80 @@ public class DeviceUsageModule: Module {
     }
   }
 
-  private static func todayKey() -> String {
+  private static func dateKey(for date: Date) -> String {
     let formatter = DateFormatter()
     formatter.calendar = Calendar.current
     formatter.locale = Locale(identifier: "en_US_POSIX")
     formatter.timeZone = TimeZone.current
     formatter.dateFormat = "yyyy-MM-dd"
-    return formatter.string(from: Date())
+    return formatter.string(from: date)
+  }
+
+  private static func todayKey() -> String {
+    dateKey(for: Date())
+  }
+
+  private static func yesterdayKey() -> String {
+    let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: Date()) ?? Date()
+    return dateKey(for: yesterday)
+  }
+
+  /**
+   * When `usage.date` is a prior calendar day, copy it into yesterday.* then clear today.
+   * Safe to call from the main app (covers the gap before the extension wakes after midnight).
+   */
+  private static func archiveStaleTodayIfNeeded(defaults: UserDefaults?) {
+    guard let defaults else { return }
+    let today = todayKey()
+    guard let storedDate = defaults.string(forKey: "usage.date"), !storedDate.isEmpty else {
+      return
+    }
+    if storedDate == today {
+      return
+    }
+
+    // Archive only if we don't already have a newer/equal yesterday snapshot for that day.
+    let existingYesterday = defaults.string(forKey: "yesterday.date")
+    if existingYesterday != storedDate {
+      defaults.set(storedDate, forKey: "yesterday.date")
+      defaults.set(defaults.integer(forKey: "usage.screenTimeMinutes"), forKey: "yesterday.screenTimeMinutes")
+      if let pickups = defaults.object(forKey: "usage.pickups") as? Int {
+        defaults.set(pickups, forKey: "yesterday.pickups")
+      } else {
+        defaults.removeObject(forKey: "yesterday.pickups")
+      }
+    }
+
+    defaults.set(today, forKey: "usage.date")
+    defaults.set(0, forKey: "usage.screenTimeMinutes")
+    defaults.set(0, forKey: "usage.pickups")
+    defaults.removeObject(forKey: "usage.intervalStartedAt")
+  }
+
+  private static func readDayPayload(
+    defaults: UserDefaults?,
+    dateKey: String,
+    prefix: String,
+    authorized: Bool
+  ) -> [String: Any] {
+    let storedDate = defaults?.string(forKey: "\(prefix).date")
+    let minutes = defaults?.integer(forKey: "\(prefix).screenTimeMinutes") ?? 0
+    let pickupsValue = defaults?.object(forKey: "\(prefix).pickups") as? Int
+
+    let matches = storedDate == dateKey
+    let screenTimeMinutes = matches ? minutes : 0
+    let pickups: Any = matches ? (pickupsValue as Any? ?? NSNull()) : NSNull()
+    let hasSignal = matches && (screenTimeMinutes > 0 || pickupsValue != nil)
+
+    return [
+      "date": dateKey,
+      "screenTimeMinutes": screenTimeMinutes,
+      "pickups": pickups,
+      "platform": "ios",
+      "source": hasSignal ? "device" : "pending",
+      "authorized": authorized,
+      "appGroupId": appGroupId,
+    ]
   }
 
   /// Schedule DeviceActivity monitoring for the local calendar day (00:00–23:59).

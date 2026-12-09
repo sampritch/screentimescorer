@@ -8,9 +8,13 @@ export {
   isAuthorized,
   getAuthorizationStatus,
   getTodayUsage,
+  getYesterdayUsage,
+  getUsageForDay,
+  hasUsageSignal,
   startDailyMonitoring,
 } from '../../modules/device-usage/src';
 export type {
+  DayUsage,
   PermissionResult,
   TodayUsage,
   UsagePermissionStatus,

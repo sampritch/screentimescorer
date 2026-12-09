@@ -12,12 +12,19 @@ import FamilyControls
  * - App Group: group.com.sampritchard.screentimescorer
  *
  * The OS wakes this process at schedule boundaries. We persist rough daily
- * aggregates into the shared App Group for the main app's getTodayUsage().
+ * aggregates into the shared App Group for the main app's getTodayUsage() /
+ * getYesterdayUsage().
+ *
+ * On day roll (`ensureTodayBucket`) and at `intervalDidEnd`, today's bucket is
+ * copied into yesterday.* so the previous calendar day's screen minutes +
+ * pickups survive midnight.
  *
  * Notes:
  * - Apple does not expose Settings-level Screen Time graphs or a public
  *   "pickups" integer. This scaffold approximates "active intervals" and
  *   optional event-threshold firings as pickup proxies when configured.
+ * - Per-category minutes are NOT written yet (DeviceActivity API gap) —
+ *   scoring uses neutral appsScore (50) with live screen + pickups.
  * - FamilyControls distribution entitlement must also cover this extension's App ID.
  */
 final class ScreenTimeScorerMonitor: DeviceActivityMonitor {
@@ -27,18 +34,39 @@ final class ScreenTimeScorerMonitor: DeviceActivityMonitor {
     UserDefaults(suiteName: Self.appGroupId)
   }
 
-  private func todayKey() -> String {
+  private func dateKey(for date: Date) -> String {
     let formatter = DateFormatter()
     formatter.calendar = Calendar.current
     formatter.locale = Locale(identifier: "en_US_POSIX")
     formatter.timeZone = TimeZone.current
     formatter.dateFormat = "yyyy-MM-dd"
-    return formatter.string(from: Date())
+    return formatter.string(from: date)
+  }
+
+  private func todayKey() -> String {
+    dateKey(for: Date())
+  }
+
+  /// Copy current today bucket into yesterday.* (screen minutes + pickups).
+  private func archiveTodayToYesterday() {
+    guard let defaults else { return }
+    guard let storedDate = defaults.string(forKey: "usage.date"), !storedDate.isEmpty else {
+      return
+    }
+    defaults.set(storedDate, forKey: "yesterday.date")
+    defaults.set(defaults.integer(forKey: "usage.screenTimeMinutes"), forKey: "yesterday.screenTimeMinutes")
+    if let pickups = defaults.object(forKey: "usage.pickups") as? Int {
+      defaults.set(pickups, forKey: "yesterday.pickups")
+    } else {
+      defaults.removeObject(forKey: "yesterday.pickups")
+    }
   }
 
   private func ensureTodayBucket() {
     let key = todayKey()
     if defaults?.string(forKey: "usage.date") != key {
+      // Persist the previous calendar day's aggregates before resetting.
+      archiveTodayToYesterday()
       defaults?.set(key, forKey: "usage.date")
       defaults?.set(0, forKey: "usage.screenTimeMinutes")
       defaults?.set(0, forKey: "usage.pickups")
@@ -62,6 +90,10 @@ final class ScreenTimeScorerMonitor: DeviceActivityMonitor {
       defaults?.set(existing + elapsedMinutes, forKey: "usage.screenTimeMinutes")
     }
     defaults?.removeObject(forKey: "usage.intervalStartedAt")
+
+    // End of the repeating daily schedule (local 23:59:59): snapshot → yesterday
+    // so the main score can read a complete prior day after midnight.
+    archiveTodayToYesterday()
   }
 
   override func eventDidReachThreshold(_ event: DeviceActivityEvent.Name, activity: DeviceActivityName) {

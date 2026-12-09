@@ -13,16 +13,33 @@ import {
   scoreLabel,
   type DailyMetrics,
 } from '../lib/score';
-import { getTodayUsage, isAuthorized } from '../lib/deviceUsage';
+import {
+  getTodayUsage,
+  getYesterdayUsage,
+  hasUsageSignal,
+  isAuthorized,
+  type DayUsage,
+} from '../lib/deviceUsage';
 import { loadDeviceLink } from '../lib/deviceLinkStorage';
 import type { RootStackParamList } from '../navigation/types';
+
+type MetricsSource = 'yesterday' | 'today' | 'demo';
+
+/** Live screen + pickups only — omit categories so appsScore stays neutral (50). */
+function metricsFromUsage(usage: DayUsage): DailyMetrics {
+  return {
+    screenTimeMinutes: usage.screenTimeMinutes,
+    pickups: usage.pickups ?? 0,
+    // No appCategories: DeviceActivity does not yet write category minutes.
+  };
+}
 
 export function HomeScreen() {
   const { isPaid, planLabel } = useSubscription();
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const [metrics, setMetrics] = useState<DailyMetrics>(DEMO_TODAY_METRICS);
-  const [usingLive, setUsingLive] = useState(false);
+  const [metricsSource, setMetricsSource] = useState<MetricsSource>('demo');
   const [deviceLinked, setDeviceLinked] = useState(false);
 
   const refreshUsage = useCallback(async () => {
@@ -37,27 +54,32 @@ export function HomeScreen() {
     setDeviceLinked(linked);
 
     if (!authorized) {
-      setUsingLive(false);
+      setMetricsSource('demo');
       setMetrics(DEMO_TODAY_METRICS);
       return;
     }
 
     try {
-      const usage = await getTodayUsage();
-      if (usage.source === 'device' || usage.screenTimeMinutes > 0) {
-        setMetrics({
-          screenTimeMinutes: usage.screenTimeMinutes,
-          pickups: usage.pickups ?? 0,
-          appCategories: DEMO_TODAY_METRICS.appCategories,
-        });
-        setUsingLive(true);
-      } else {
-        // Authorized but monitor has not written aggregates yet — keep demo with note.
-        setUsingLive(false);
-        setMetrics(DEMO_TODAY_METRICS);
+      // Prefer yesterday (complete prior calendar day) for the main score.
+      const yesterday = await getYesterdayUsage();
+      if (hasUsageSignal(yesterday)) {
+        setMetrics(metricsFromUsage(yesterday));
+        setMetricsSource('yesterday');
+        return;
       }
+
+      const today = await getTodayUsage();
+      if (hasUsageSignal(today)) {
+        setMetrics(metricsFromUsage(today));
+        setMetricsSource('today');
+        return;
+      }
+
+      // Authorized but monitor has not written aggregates yet — keep demo with note.
+      setMetricsSource('demo');
+      setMetrics(DEMO_TODAY_METRICS);
     } catch {
-      setUsingLive(false);
+      setMetricsSource('demo');
       setMetrics(DEMO_TODAY_METRICS);
     }
   }, []);
@@ -88,15 +110,35 @@ export function HomeScreen() {
   const scoreColor =
     score <= 35 ? colors.scoreGood : score <= 65 ? colors.scoreOk : colors.scoreBad;
 
+  const dayCaption =
+    metricsSource === 'yesterday'
+      ? 'Yesterday'
+      : metricsSource === 'today'
+        ? 'Today'
+        : 'Demo';
+
+  const dataNote =
+    metricsSource === 'yesterday'
+      ? 'Yesterday’s live device aggregates (FamilyControls / DeviceActivity). Apps mix neutral (50) until category minutes ship.'
+      : metricsSource === 'today'
+        ? 'Today’s live device aggregates (partial day). Apps mix neutral (50) until category minutes ship.'
+        : deviceLinked
+          ? 'Device linked — waiting on DeviceActivity monitor aggregates. Showing demo metrics for now.'
+          : 'Demo metrics until you link this device (Account → Link this device).';
+
   return (
     <ScrollView style={styles.root} contentContainerStyle={styles.content}>
       <Text style={styles.brand}>Screen Time Scorer</Text>
-      <Text style={styles.plan}>{planLabel} · today</Text>
+      <Text style={styles.plan}>
+        {planLabel} · {dayCaption}
+      </Text>
 
       <View style={styles.scoreBlock}>
         <Text style={[styles.score, { color: scoreColor }]}>{score}</Text>
         <Text style={styles.scoreCaption}>Phone Health Score</Text>
-        <Text style={styles.scoreLabel}>{label} · higher is worse</Text>
+        <Text style={styles.scoreLabel}>
+          {label} · higher is worse · {dayCaption}
+        </Text>
       </View>
 
       <View style={styles.metrics}>
@@ -120,13 +162,7 @@ export function HomeScreen() {
         </Text>
       </View>
 
-      <Text style={styles.demoNote}>
-        {usingLive
-          ? 'Live device aggregates (FamilyControls / DeviceActivity).'
-          : deviceLinked
-            ? 'Device linked — waiting on DeviceActivity monitor aggregates. Showing demo metrics for now.'
-            : 'Demo metrics until you link this device (Account → Link this device).'}
-      </Text>
+      <Text style={styles.demoNote}>{dataNote}</Text>
 
       {!deviceLinked ? (
         <PrimaryButton

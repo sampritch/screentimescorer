@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import { requireNativeModule } from 'expo-modules-core';
 import type {
+  DayUsage,
   DeviceUsageNativeModule,
   PermissionResult,
   TodayUsage,
@@ -8,6 +9,7 @@ import type {
 } from './DeviceUsage.types';
 
 export type {
+  DayUsage,
   DeviceUsageNativeModule,
   PermissionResult,
   TodayUsage,
@@ -19,6 +21,15 @@ const NOT_IMPLEMENTED =
 
 function todayDateKey(): string {
   const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function yesterdayDateKey(): string {
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
@@ -46,7 +57,7 @@ function asStatus(value: string | undefined): UsagePermissionStatus {
   }
 }
 
-function mapTodayUsage(raw: Record<string, unknown>): TodayUsage {
+function mapDayUsage(raw: Record<string, unknown>, fallbackDate: string): DayUsage {
   const pickupsRaw = raw.pickups;
   const pickups =
     pickupsRaw === null || pickupsRaw === undefined
@@ -56,14 +67,29 @@ function mapTodayUsage(raw: Record<string, unknown>): TodayUsage {
         : Number(pickupsRaw);
 
   return {
-    date: String(raw.date ?? todayDateKey()),
+    date: String(raw.date ?? fallbackDate),
     screenTimeMinutes: Number(raw.screenTimeMinutes ?? 0),
     pickups: Number.isFinite(pickups as number) ? (pickups as number) : null,
-    platform: (raw.platform as TodayUsage['platform']) ?? 'ios',
-    source: (raw.source as TodayUsage['source']) ?? 'pending',
+    platform: (raw.platform as DayUsage['platform']) ?? 'ios',
+    source: (raw.source as DayUsage['source']) ?? 'pending',
     authorized: Boolean(raw.authorized),
     appGroupId:
       typeof raw.appGroupId === 'string' ? raw.appGroupId : undefined,
+  };
+}
+
+function stubUsage(
+  date: string,
+  platform: DayUsage['platform'],
+  source: DayUsage['source']
+): DayUsage {
+  return {
+    date,
+    screenTimeMinutes: 0,
+    pickups: null,
+    platform,
+    source,
+    authorized: false,
   };
 }
 
@@ -123,45 +149,85 @@ export async function getAuthorizationStatus(): Promise<UsagePermissionStatus> {
 }
 
 /**
- * Daily aggregates from the DeviceActivity monitor App Group (iOS).
- * Android rejects with a not-implemented shaped result (no throw).
+ * Today's aggregates from the DeviceActivity monitor App Group (iOS).
+ * Android returns a not-implemented shaped result (no throw).
  */
-export async function getTodayUsage(): Promise<TodayUsage> {
+export async function getTodayUsage(): Promise<DayUsage> {
   if (Platform.OS === 'android') {
-    return {
-      date: todayDateKey(),
-      screenTimeMinutes: 0,
-      pickups: null,
-      platform: 'android',
-      source: 'not_implemented',
-      authorized: false,
-    };
+    return stubUsage(todayDateKey(), 'android', 'not_implemented');
   }
   if (Platform.OS !== 'ios') {
-    return {
-      date: todayDateKey(),
-      screenTimeMinutes: 0,
-      pickups: null,
-      platform: 'web',
-      source: 'not_implemented',
-      authorized: false,
-    };
+    return stubUsage(todayDateKey(), 'web', 'not_implemented');
   }
 
   const native = getNativeOrNull();
   if (!native) {
-    return {
-      date: todayDateKey(),
-      screenTimeMinutes: 0,
-      pickups: null,
-      platform: 'ios',
-      source: 'unavailable',
-      authorized: false,
-    };
+    return stubUsage(todayDateKey(), 'ios', 'unavailable');
   }
 
   const raw = await native.getTodayUsage();
-  return mapTodayUsage(raw);
+  return mapDayUsage(raw, todayDateKey());
+}
+
+/**
+ * Yesterday's aggregates from App Group `yesterday.*` keys (iOS).
+ * Prefer this for the main Phone Health Score (complete prior calendar day).
+ * Android / missing native → not_implemented / unavailable stub.
+ */
+export async function getYesterdayUsage(): Promise<DayUsage> {
+  if (Platform.OS === 'android') {
+    return stubUsage(yesterdayDateKey(), 'android', 'not_implemented');
+  }
+  if (Platform.OS !== 'ios') {
+    return stubUsage(yesterdayDateKey(), 'web', 'not_implemented');
+  }
+
+  const native = getNativeOrNull();
+  if (!native) {
+    return stubUsage(yesterdayDateKey(), 'ios', 'unavailable');
+  }
+
+  if (typeof native.getYesterdayUsage !== 'function') {
+    return stubUsage(yesterdayDateKey(), 'ios', 'unavailable');
+  }
+
+  const raw = await native.getYesterdayUsage();
+  return mapDayUsage(raw, yesterdayDateKey());
+}
+
+/**
+ * Read today or yesterday by `yyyy-MM-dd`. Other dates return `source: unavailable`.
+ */
+export async function getUsageForDay(date: string): Promise<DayUsage> {
+  if (Platform.OS === 'android') {
+    return stubUsage(date, 'android', 'not_implemented');
+  }
+  if (Platform.OS !== 'ios') {
+    return stubUsage(date, 'web', 'not_implemented');
+  }
+
+  const native = getNativeOrNull();
+  if (!native) {
+    return stubUsage(date, 'ios', 'unavailable');
+  }
+
+  if (typeof native.getUsageForDay !== 'function') {
+    if (date === todayDateKey()) return getTodayUsage();
+    if (date === yesterdayDateKey()) return getYesterdayUsage();
+    return stubUsage(date, 'ios', 'unavailable');
+  }
+
+  const raw = await native.getUsageForDay(date);
+  return mapDayUsage(raw, date);
+}
+
+/** True when App Group has a usable device signal for scoring. */
+export function hasUsageSignal(usage: DayUsage): boolean {
+  return (
+    usage.source === 'device' ||
+    usage.screenTimeMinutes > 0 ||
+    usage.pickups != null
+  );
 }
 
 export async function startDailyMonitoring(): Promise<boolean> {
@@ -178,6 +244,9 @@ const DeviceUsage = {
   isAuthorized,
   getAuthorizationStatus,
   getTodayUsage,
+  getYesterdayUsage,
+  getUsageForDay,
+  hasUsageSignal,
   startDailyMonitoring,
 };
 
