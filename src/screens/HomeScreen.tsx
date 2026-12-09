@@ -7,6 +7,7 @@ import { PrimaryButton } from '../components/PrimaryButton';
 import { useSubscription } from '../context/SubscriptionContext';
 import {
   DEMO_TODAY_METRICS,
+  computeDailyScore,
   computeHealthScore,
   freeTip,
   scoreLabel,
@@ -47,8 +48,7 @@ export function HomeScreen() {
         setMetrics({
           screenTimeMinutes: usage.screenTimeMinutes,
           pickups: usage.pickups ?? 0,
-          nightShare: DEMO_TODAY_METRICS.nightShare,
-          fragmentation: DEMO_TODAY_METRICS.fragmentation,
+          appCategories: DEMO_TODAY_METRICS.appCategories,
         });
         setUsingLive(true);
       } else {
@@ -72,9 +72,19 @@ export function HomeScreen() {
     void refreshUsage();
   }, [refreshUsage]);
 
+  const breakdown = useMemo(
+    () =>
+      computeDailyScore({
+        screenTimeMinutes: metrics.screenTimeMinutes,
+        pickups: metrics.pickups,
+        appCategories: metrics.appCategories,
+      }),
+    [metrics]
+  );
   const score = useMemo(() => computeHealthScore(metrics), [metrics]);
   const tip = useMemo(() => freeTip(), []);
   const label = scoreLabel(score);
+  // Higher score = worse = redder
   const scoreColor =
     score <= 35 ? colors.scoreGood : score <= 65 ? colors.scoreOk : colors.scoreBad;
 
@@ -86,7 +96,7 @@ export function HomeScreen() {
       <View style={styles.scoreBlock}>
         <Text style={[styles.score, { color: scoreColor }]}>{score}</Text>
         <Text style={styles.scoreCaption}>Phone Health Score</Text>
-        <Text style={styles.scoreLabel}>{label} · lower is better</Text>
+        <Text style={styles.scoreLabel}>{label} · higher is worse</Text>
       </View>
 
       <View style={styles.metrics}>
@@ -96,6 +106,20 @@ export function HomeScreen() {
         />
         <Metric label="Pickups" value={`${metrics.pickups}`} />
       </View>
+
+      <View style={styles.breakdown}>
+        <Text style={styles.breakdownTitle}>Score mix</Text>
+        <Text style={styles.breakdownRow}>
+          Pickups 40% · {Math.round(breakdown.pickupScore)}
+        </Text>
+        <Text style={styles.breakdownRow}>
+          Screen 35% · {Math.round(breakdown.screenScore)}
+        </Text>
+        <Text style={styles.breakdownRow}>
+          Apps 25% · {Math.round(breakdown.appsScore)}
+        </Text>
+      </View>
+
       <Text style={styles.demoNote}>
         {usingLive
           ? 'Live device aggregates (FamilyControls / DeviceActivity).'
@@ -196,6 +220,23 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
     marginTop: 4,
     fontSize: 13,
+  },
+  breakdown: {
+    marginBottom: 12,
+    paddingVertical: 8,
+  },
+  breakdownTitle: {
+    color: colors.textMuted,
+    fontSize: 12,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+    marginBottom: 6,
+  },
+  breakdownRow: {
+    color: colors.text,
+    fontSize: 14,
+    lineHeight: 22,
   },
   demoNote: {
     color: colors.textMuted,

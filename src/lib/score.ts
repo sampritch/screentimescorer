@@ -1,13 +1,47 @@
 /**
- * Phone Health Score sketch (lower = better, 0–100).
- * Inputs are stubbed until native usage modules land.
+ * Score surface for UI: daily scoring + tip helpers.
+ * Algorithm lives in ./scoring (Samuel locked formula).
+ * Higher score = worse (redder).
  */
+
+export {
+  computeDailyScore,
+  computeDailyScoreInt,
+  computePickupScore,
+  computeScreenScore,
+  computeAppsScore,
+  percentDistanceScore,
+  categoryMultiplier,
+  normalizeCategory,
+  clamp,
+  WEIGHT_PICKUPS,
+  WEIGHT_SCREEN,
+  WEIGHT_APPS,
+  SCREEN_AVERAGE_MINUTES,
+  PICKUP_AVERAGE,
+  APPS_AVERAGE_EFFECTIVE_MINUTES,
+  CATEGORY_MULTIPLIERS,
+  type DailyScoreInput,
+  type DailyScoreBreakdown,
+  type AppCategoryUsage,
+  type AppCategory,
+} from './scoring';
+
+import {
+  computeDailyScoreInt,
+  type AppCategoryUsage,
+  type DailyScoreInput,
+} from './scoring';
 
 export type DailyMetrics = {
   screenTimeMinutes: number;
   pickups: number;
-  nightShare: number;
-  fragmentation: number;
+  /** Optional category breakdown when the OS / bridge exposes it. */
+  appCategories?: AppCategoryUsage[];
+  /** @deprecated Unused by locked formula; kept for older call sites. */
+  nightShare?: number;
+  /** @deprecated Unused by locked formula; kept for older call sites. */
+  fragmentation?: number;
 };
 
 export type Tip = {
@@ -18,15 +52,14 @@ export type Tip = {
   expert?: boolean;
 };
 
-const SCREEN_BUDGET_MIN = 180;
-const PICKUP_BUDGET = 40;
-
+/** Alias used by Home / History — higher = worse. */
 export function computeHealthScore(metrics: DailyMetrics): number {
-  const S = Math.min(1, metrics.screenTimeMinutes / SCREEN_BUDGET_MIN);
-  const P = Math.min(1, metrics.pickups / PICKUP_BUDGET);
-  const N = Math.min(1, metrics.nightShare);
-  const A = Math.min(1, metrics.fragmentation);
-  return Math.round(100 * Math.min(1, 0.45 * S + 0.35 * P + 0.15 * N + 0.05 * A));
+  const input: DailyScoreInput = {
+    screenTimeMinutes: metrics.screenTimeMinutes,
+    pickups: metrics.pickups,
+    appCategories: metrics.appCategories,
+  };
+  return computeDailyScoreInt(input);
 }
 
 export function scoreLabel(score: number): string {
@@ -39,8 +72,12 @@ export function scoreLabel(score: number): string {
 export const DEMO_TODAY_METRICS: DailyMetrics = {
   screenTimeMinutes: 210,
   pickups: 52,
-  nightShare: 0.18,
-  fragmentation: 0.4,
+  appCategories: [
+    { category: 'social', minutes: 80 },
+    { category: 'streaming', minutes: 60 },
+    { category: 'productivity', minutes: 40 },
+    { category: 'messaging', minutes: 30 },
+  ],
 };
 
 export const DEMO_TIPS: Tip[] = [
